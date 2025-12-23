@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jogo 3D - Base com Corredores</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; touch-action: none; background: #000; }
+        #menu {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); color: white;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 20; text-align: center;
+        }
+        button { padding: 12px 30px; font-size: 18px; background: #27ae60; color: white; border: none; border-radius: 8px; }
+        .ui-overlay { position: absolute; bottom: 20px; width: 100%; pointer-events: none; z-index: 10; display: flex; justify-content: space-between; padding: 0 20px; box-sizing: border-box; }
+        .move-controls { display: grid; grid-template-columns: repeat(3, 45px); grid-template-rows: repeat(2, 45px); gap: 5px; pointer-events: auto; }
+        .btn {
+            width: 45px; height: 45px; background: rgba(255,255,255,0.15);
+            border: 1px solid rgba(255,255,255,0.3); border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 14px; user-select: none; pointer-events: auto;
+        }
+        #btnJump { width: 60px; height: 60px; border-radius: 50%; background: rgba(231, 76, 60, 0.4); }
+    </style>
+</head>
+<body>
+
+    <div id="menu">
+        <h1>BASE 3D - EXPANSÃO</h1>
+        <p>Explore os novos corredores e a mesa de trabalho.<br>Toque na tela para abrir as portas de metal.</p>
+        <button onclick="startGame()">ENTRAR</button>
+    </div>
+
+    <div class="ui-overlay">
+        <div class="move-controls">
+            <div></div><div class="btn" id="btnFwd">↑</div><div></div>
+            <div class="btn" id="btnLeft">←</div><div class="btn" id="btnBwd">↓</div><div class="btn" id="btnRight">→</div>
+        </div>
+        <div class="btn" id="btnJump">PULO</div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, player;
+        let move = { fwd: false, bwd: false, lft: false, rgt: false };
+        let velocityY = 0, isJumping = false;
+        let lon = 0, lat = 0, touchX, touchY;
+        
+        const colliders = [];
+        const doors = [];
+
+        function createBox(w, h, d, x, y, z, rotY, color, isWall = true) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mat = new THREE.MeshPhongMaterial({ color: color });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(x, y, z);
+            mesh.rotation.y = rotY;
+            scene.add(mesh);
+            if(isWall) colliders.push(mesh);
+            return mesh;
+        }
+
+        function createCorridor(x, z, rotY, length) {
+            // Chão do corredor
+            createBox(3, 0.1, length, x, 0, z, rotY, 0x1a1a1a);
+            // Teto do corredor
+            createBox(3, 0.1, length, x, 4, z, rotY, 0x111111);
+            // Paredes do corredor
+            const offset = 1.5;
+            const px1 = x + Math.cos(rotY) * offset;
+            const pz1 = z - Math.sin(rotY) * offset;
+            const px2 = x - Math.cos(rotY) * offset;
+            const pz2 = z + Math.sin(rotY) * offset;
+            
+            createBox(0.2, 4, length, px1, 2, pz1, rotY, 0x2c3e50);
+            createBox(0.2, 4, length, px2, 2, pz2, rotY, 0x2c3e50);
+        }
+
+        function createTable(x, z) {
+            // Tampo da mesa
+            createBox(3, 0.1, 1.2, x, 1, z, 0, 0x4e342e);
+            // Pernas
+            createBox(0.1, 1, 0.1, x-1.4, 0.5, z-0.5, 0, 0x222222);
+            createBox(0.1, 1, 0.1, x+1.4, 0.5, z-0.5, 0, 0x222222);
+            createBox(0.1, 1, 0.1, x-1.4, 0.5, z+0.5, 0, 0x222222);
+            createBox(0.1, 1, 0.1, x+1.4, 0.5, z+0.5, 0, 0x222222);
+        }
+
+        function createDoorSystem(x, z, rotY) {
+            const door = createBox(2.2, 3.2, 0.2, x, 1.6, z, rotY, 0x95a5a6);
+            door.userData = { open: false, startX: x, startZ: z, axis: rotY === 0 ? 'x' : 'z' };
+            doors.push(door);
+            // Botão
+            const bx = rotY === 0 ? x + 1.4 : x;
+            const bz = rotY === 0 ? z : z + 1.4;
+            createBox(0.2, 0.3, 0.2, bx, 1.4, bz, 0, 0xff0000);
+        }
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020205);
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const pLight = new THREE.PointLight(0xffffff, 25, 15);
+            pLight.position.set(0, 3.5, 0);
+            scene.add(pLight);
+            scene.add(new THREE.AmbientLight(0xffffff, 0.2));
+
+            // SALA PRINCIPAL (Paredes ajustadas para os corredores)
+            createBox(10, 0.2, 10, 0, 0, 0, 0, 0x222222); // Chão
+            createBox(10, 0.2, 10, 0, 4, 0, 0, 0x111111); // Teto
+            createBox(10, 4, 0.2, 0, 2, -5, 0, 0x34495e); // Parede Lisa (Frente)
+            
+            // Mesa na Parede Lisa
+            createTable(0, -4.2);
+
+            // Corredores Laterais (Lado contrário à porta grande)
+            createCorridor(-10, 0, Math.PI/2, 10); // Corredor Esquerdo
+            createCorridor(10, 0, Math.PI/2, 10);  // Corredor Direito
+            
+            // Corredor Grande (Atrás - Lado da "Porta Grande")
+            createCorridor(0, 12, 0, 15); 
+
+            // Portas
+            createDoorSystem(-5, 0, Math.PI/2); // Porta Esquerda
+            createDoorSystem(5, 0, Math.PI/2);  // Porta Direita
+
+            // Paredes da Sala com aberturas para corredores
+            createBox(4, 4, 0.2, -3, 2, 5, 0, 0x34495e); // Parede trás esquerda
+            createBox(4, 4, 0.2, 3, 2, 5, 0, 0x34495e);  // Parede trás direita
+
+            player = new THREE.Group();
+            player.position.set(0, 1.6, 0);
+            scene.add(player);
+            player.add(camera);
+
+            setupControls();
+            animate();
+        }
+
+        function checkCollision(pos) {
+            const pBB = new THREE.Box3().setFromCenterAndSize(pos, new THREE.Vector3(0.6, 1.8, 0.6));
+            for(let obj of colliders) {
+                if (pBB.intersectsBox(new THREE.Box3().setFromObject(obj))) return true;
+            }
+            for(let door of doors) {
+                if(!door.userData.open && pBB.intersectsBox(new THREE.Box3().setFromObject(door))) return true;
+            }
+            return false;
+        }
+
+        function setupControls() {
+            const bind = (id, prop) => {
+                const el = document.getElementById(id);
+                el.ontouchstart = (e) => { e.preventDefault(); move[prop] = true; };
+                el.ontouchend = () => move[prop] = false;
+            };
+            bind('btnFwd', 'fwd'); bind('btnBwd', 'bwd');
+            bind('btnLeft', 'lft'); bind('btnRight', 'rgt');
+
+            document.getElementById('btnJump').ontouchstart = () => {
+                if (!isJumping) { velocityY = 0.12; isJumping = true; }
+            };
+
+            document.addEventListener('touchstart', (e) => {
+                if(e.target.classList.contains('btn')) return;
+                touchX = e.touches[0].pageX; touchY = e.touches[0].pageY;
+                // Interagir com porta próxima
+                doors.forEach(d => { if(player.position.distanceTo(d.position) < 3) d.userData.open = !d.userData.open; });
+            });
+
+            document.addEventListener('touchmove', (e) => {
+                if(e.target.classList.contains('btn')) return;
+                lon -= (e.touches[0].pageX - touchX) * 0.3;
+                lat -= (e.touches[0].pageY - touchY) * 0.3;
+                lat = Math.max(-85, Math.min(85, lat));
+                touchX = e.touches[0].pageX; touchY = e.touches[0].pageY;
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const phi = THREE.MathUtils.degToRad(90 - lat);
+            const theta = THREE.MathUtils.degToRad(lon);
+            const target = new THREE.Vector3();
+            target.setFromSphericalCoords(1, phi, theta);
+            camera.lookAt(player.position.clone().add(target));
+
+            const dir = new THREE.Vector3();
+            camera.getWorldDirection(dir);
+            dir.y = 0; dir.normalize();
+            const side = new THREE.Vector3().crossVectors(camera.up, dir).normalize();
+
+            let next = player.position.clone();
+            const s = 0.1;
+            if (move.fwd) next.addScaledVector(dir, s);
+            if (move.bwd) next.addScaledVector(dir, -s);
+            if (move.lft) next.addScaledVector(side, s);
+            if (move.rgt) next.addScaledVector(side, -s);
+
+            if (!checkCollision(next)) player.position.copy(next);
+
+            doors.forEach(d => {
+                const off = d.userData.open ? 2.2 : 0;
+                if(d.userData.axis === 'z') d.position.z += (d.userData.startZ + off - d.position.z) * 0.1;
+                else d.position.x += (d.userData.startX + off - d.position.x) * 0.1;
+            });
+
+            player.position.y += velocityY;
+            if (player.position.y > 1.6) velocityY -= 0.006;
+            else { player.position.y = 1.6; velocityY = 0; isJumping = false; }
+
+            renderer.render(scene, camera);
+        }
+
+        window.startGame = () => { document.getElementById('menu').style.display = 'none'; init(); };
+    </script>
+</body>
+</html>
